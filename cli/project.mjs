@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -109,20 +109,6 @@ export function apply(source, text) {
   }
 }
 
-// An explicit local archive is the sole exception to app-relative paths. It is
-// never written to. npm, not a shell, receives its absolute path as one argument.
-function archive(path) {
-  const file = resolve(path);
-  if (
-    !file.endsWith('.tgz') ||
-    !lstatSync(file, { throwIfNoEntry: false })?.isFile() ||
-    realpathSync(file) !== file
-  ) {
-    throw new Error('--local requires a regular, non-symlink .tgz file. Use its real path.');
-  }
-  return file;
-}
-
 export const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const locks = {
   npm: ['package-lock.json', 'npm-shrinkwrap.json'],
@@ -150,11 +136,8 @@ function managerFor(field) {
   return [...choices][0] ?? /^(npm|pnpm|yarn|bun)\//.exec(process.env.npm_config_user_agent)?.[1] ?? 'npm';
 }
 
-export function planInstall(app, local) {
+export function planInstall(app) {
   const manager = managerFor(app.manager);
-  const file = local === undefined ? undefined : archive(local);
-  if (file && manager !== 'npm')
-    throw new Error('Offline --local installs require npm. Add the tarball with your package manager first.');
   check('node_modules', true);
   if (check('node_modules/fairy-lights', true)) {
     throw new Error(
@@ -163,7 +146,7 @@ export function planInstall(app, local) {
   }
   for (const config of ['.npmrc', '.yarnrc.yml', '.yarnrc', 'bunfig.toml', 'pnpm-workspace.yaml'])
     check(config);
-  const spec = `fairy-lights@${file ? `file:${file}` : version}`;
+  const spec = `fairy-lights@${version}`;
   let args;
   const env = {};
   if (manager === 'npm') {
@@ -179,7 +162,6 @@ export function planInstall(app, local) {
       '--save-prod',
       '--save-exact',
     ];
-    if (file) args.push('--offline');
   } else if (manager === 'yarn') {
     const modern =
       Number(/^yarn@(\d+)/.exec(app.manager)?.[1]) >= 2 ||
@@ -191,13 +173,13 @@ export function planInstall(app, local) {
   } else {
     args = ['add', manager === 'pnpm' ? '--save-exact' : '--exact', '--ignore-scripts'];
   }
-  return { manager, args: [...args, spec], spec, env, file };
+  return { manager, args: [...args, spec], spec, env };
 }
 
 export function install(plan, app) {
   unchanged(app.manifest);
   unchanged(app.source);
-  if (JSON.stringify(planInstall(app, plan.file)) !== JSON.stringify(plan)) {
+  if (JSON.stringify(planInstall(app)) !== JSON.stringify(plan)) {
     throw new Error('The install plan changed during the preview. Please try again.');
   }
   const child = spawnSync(plan.manager, plan.args, {
@@ -212,7 +194,7 @@ export function install(plan, app) {
   }
   const manifest = JSON.parse(snapshot('package.json').text.replace(/^\uFEFF/, ''));
   const saved = manifest.dependencies?.['fairy-lights'];
-  if (plan.file ? !saved?.startsWith('file:') || resolve(saved.slice(5)) !== plan.file : saved !== version) {
+  if (saved !== version) {
     throw new Error(`${plan.manager} did not save ${plan.spec} as requested. No source edit was made.`);
   }
 }

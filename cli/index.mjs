@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
-import { apply, install, planInstall, project, version } from './project.mjs';
+import { apply, install, planInstall, project } from './project.mjs';
 import { component, presets, transform, validate } from './transform.mjs';
 
 const help = `Fairy Lights · hang lights across your app
@@ -13,14 +13,13 @@ Run from the app directory:
   --preset <name>   ${presets.join(' | ')}
   --drop <px>       Vertical drop, 24–300 pixels
   --strands <n>     Number of strands, 1–8
-  --local <tgz>     Add a trusted local package with offline npm if missing
   --dry-run         Show the plan without installing or writing anything
   --manual          Print instructions without inspecting your project
-  --yes, -y         Approve the preview without prompting
+  --yes, -y         Approve the plan without prompting
   --help, -h        Show this help
 
 Supports Next.js App and Pages Router, Vite React, Vue and Nuxt.
-If missing, hang installs fairy-lights@${version} using your project's package manager.
+If missing, hang installs its own version of fairy-lights using your project's package manager.
 Repeating hang updates only the supplied options. Unhang leaves dependencies installed.`;
 
 function manual(action, props) {
@@ -31,7 +30,8 @@ only if it was added for the lights and you no longer need it.
 Remove the package separately only if nothing else uses it.`);
     return;
   }
-  console.log(`If missing, add fairy-lights@${version} with your package manager or use a trusted local tarball.
+  console.log(`If missing, install the dependency first:
+  npm install fairy-lights
 
 Next.js / React: import in the root layout, _app or entry module:
   import { FairyLights } from 'fairy-lights';
@@ -68,7 +68,6 @@ async function main() {
       yes: { type: 'boolean', short: 'y' },
       'dry-run': { type: 'boolean' },
       manual: { type: 'boolean' },
-      local: { type: 'string' },
       preset: { type: 'string' },
       drop: { type: 'string' },
       strands: { type: 'string' },
@@ -78,9 +77,9 @@ async function main() {
   const action = positionals[0] ?? (values.manual ? 'hang' : undefined);
   if (positionals.length > 1 || !['hang', 'unhang'].includes(action))
     throw new Error('Expected hang or unhang. Run fairy-lights --help.');
-  const { yes, local, manual: byHand, 'dry-run': preview, help: _, ...props } = values;
-  if (action === 'unhang' && (local !== undefined || Object.keys(props).length))
-    throw new Error('Preset, drop, strands and --local are only for hang.');
+  const { yes, manual: byHand, 'dry-run': preview, help: _, ...props } = values;
+  if (action === 'unhang' && Object.keys(props).length)
+    throw new Error('Preset, drop, and strands are only for hang.');
   validate(props);
   if (byHand) return manual(action, props);
 
@@ -88,16 +87,14 @@ async function main() {
   const { source, target } = app;
   const result = transform(source.text, target, action, props);
   const edit = result !== source.text;
-  const plan = action === 'hang' && !app.declared ? planInstall(app, local) : undefined;
+  const plan = action === 'hang' && !app.declared ? planInstall(app) : undefined;
   if (!edit && !plan) {
     console.log(action === 'hang' ? 'Already hung. No changes.' : 'No CLI-managed lights found. No changes.');
     return;
   }
   console.log(`${preview ? 'Dry run' : 'Plan'} · ${process.cwd()}`);
   if (plan) {
-    console.log(
-      `  Install ${plan.spec} with ${plan.file ? 'offline ' : ''}${plan.manager} (package.json, lockfile and dependencies).`,
-    );
+    console.log(`  Install ${plan.spec} with ${plan.manager} (package.json, lockfile and dependencies).`);
   }
   if (edit) {
     console.log(`  ${target.file}`);

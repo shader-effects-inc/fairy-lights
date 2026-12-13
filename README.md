@@ -6,7 +6,7 @@ Hang interactive holiday lights across your website. They fit the width of the p
 
 Built with [Shaders](https://shaders.com/) for React and Vue. The bulbs, wire, and reflected light are rendered in WebGPU. No image assets, stylesheet, or account required.
 
-> **Private preview:** This build isn't published on npm. [Install the local archive](#try-an-unpublished-build) before running the commands below. Don't fetch an unverified package by name.
+[Try the lights](https://fairylights.shaders.com/) · [CLI reference](CLI.md) · [Component options](#options)
 
 ## Hang the lights
 
@@ -28,7 +28,11 @@ Run `hang` again to change only the options you specify. `unhang` removes the co
 
 ## Use the component directly
 
-If you’d rather place the lights yourself, install `fairy-lights` with your package manager and skip `hang`.
+If you’d rather place the lights yourself, skip `hang` and install the package directly:
+
+```sh
+npm install fairy-lights
+```
 
 ### React and Next.js
 
@@ -85,24 +89,9 @@ All optional. Presets set sensible defaults. Omit an override to restore that pr
 
 Live lights require WebGPU over HTTPS or localhost. If WebGPU is unavailable, the decoration stays transparent. Use `onUnavailable` to show your own fallback. Reduced motion disables the entrance, twinkle, and pointer movement. The renderer caps high-DPI canvas size and pauses offscreen.
 
-## Try an unpublished build
+## Development
 
-In a clone of this repository:
-
-```sh
-npm ci
-npm test
-npm pack
-```
-
-Copy the resulting `.tgz` into a test app. From that app’s root, install it by path (substitute the actual filename) and keep the archive alongside the app’s lockfile:
-
-```sh
-npm install ./fairy-lights-0.1.0-local.0.tgz
-npx fairy-lights hang --dry-run
-```
-
-The installed executable now handles `npx fairy-lights` locally. The controller, background, and sounds on the demo site are separate from this package.
+Use Node.js 20.19 or later. From the repository root, run `npm ci` and `npm test` to compile both adapters and test the CLI, layout, and server rendering.
 
 ## License
 

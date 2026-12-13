@@ -230,31 +230,10 @@ test(
   },
 );
 
-test(
-  'explicit local tarball installs offline, skips lifecycle scripts, leaves dependencies on unhang',
-  { skip: process.platform === 'win32' },
-  (t) => {
-    const { run, read, cwd, root, manifest } = fixture(t, 'app/layout.tsx', layout, { next: 'file:next' });
-    mkdirSync(join(cwd, 'next'));
-    writeFileSync(join(cwd, 'next/package.json'), JSON.stringify({ name: 'next', version: '0.0.0' }));
-    mkdirSync(join(root, 'package'));
-    writeFileSync(
-      join(root, 'package/package.json'),
-      JSON.stringify({ name: 'fairy-lights', version: '0.0.0-local', scripts: { install: 'exit 1' } }),
-    );
-    const archive = join(root, 'fixture lights.tgz');
-    const tar = spawnSync('tar', ['czf', archive, 'package'], { cwd: root });
-    assert.equal(tar.status, 0);
-    const symlink = join(cwd, 'linked.tgz');
-    symlinkSync(archive, symlink);
-    assert.match(run(1, 'hang', '--local', symlink, '-y'), /non-symlink/);
-    run(0, 'hang', '--local', archive, '--dry-run');
-    assert.equal(read(), layout);
-    assert.equal(existsSync(join(cwd, 'node_modules')), false);
-    run(0, 'hang', '--local', archive, '--yes');
-    assert.match(read(), /<FairyLights \/>/);
-    run(0, 'unhang', '--yes');
-    assert.equal(read(), layout);
-    assert.match(JSON.parse(readFileSync(manifest, 'utf8')).dependencies['fairy-lights'], /^file:/);
-  },
-);
+test('manual instructions use the registry and do not edit the app', (t) => {
+  const { run, read } = fixture(t);
+  const instructions = run(0, 'hang', '--manual', '--preset', 'polar');
+  assert.match(instructions, /^  npm install fairy-lights$/m);
+  assert.ok(instructions.includes('<FairyLights preset="polar" />'));
+  assert.equal(read(), layout);
+});
