@@ -6,7 +6,6 @@ import { defineShader, wgsl, simulate, op, pass } from 'shaders/std';
 import { hash11 } from 'shaders/std/wgsl';
 
 const ROWS = 8;
-const COLS = 768;
 const LINKS = 24;
 const LAST = 48;
 const CHUNKS = 8;
@@ -24,6 +23,7 @@ const LIMIT = 208;
 // Two extra cells per icicle hold the horizontal direction of links 1–3 and 4–6.
 // They share the existing Verlet history and dispatch, not a second simulation.
 const JOINT = BULB + LIMIT;
+const COLS = JOINT + 2 * LIMIT;
 
 const prepare = op.kernel(wgsl`
   let j = cell.x;
@@ -48,9 +48,13 @@ const prepare = op.kernel(wgsl`
   // Restart the stagger in place, without recreating the canvas or GPU pipelines.
   // The dial, power and resize change other uniforms, never this preset key.
   if (j == ${PRESET}) { return vec4f(presetKey,0.0,0.0,0.0); }
+  // Advance the clock, rather than rescaling its accumulated age. Changing
+  // the drop mid-entrance can change the rate but never rewind the wire.
+  let duration = mix(0.52,1.0,smoothstep(0.12,0.45,drop*0.01));
+  let advance = clamp(dt,0.0,0.05)/duration;
   if (j == 1) {
     let samePreset = read(vec2i(${PRESET},r)).x == presetKey;
-    let age = select(0.0, min(2.0, read(cell).x + clamp(dt,0.0,0.05)), entrance > 0.5 && samePreset);
+    let age = select(0.0, min(2.0, read(cell).x + advance), entrance > 0.5 && samePreset);
     return vec4f(age, hangFraction(age,r), read(cell).zw);
   }
   if (j == 2) { return vec4f(pointer, pointerOver, interactive); }
@@ -64,7 +68,7 @@ const prepare = op.kernel(wgsl`
   let old = read(vec2i(${SLEEP},r));
   let h = clamp(dt,0.0,0.033333);
   let clock = read(vec2i(1,r));
-  let fall = hangFraction(clock.x + clamp(dt,0.0,0.05),r);
+  let fall = hangFraction(clock.x + advance,r);
   if (read(vec2i(${PRESET},r)).x != presetKey || any(shape != lastShape) || fall < 1.0 || speed < 0.0001) { return vec4f(0.0); }
   // Release the cord again on the first still frame after adjusting the drop.
   let release = (clock.y < 1.0 && entrance > 0.5) || (old.y == 0.0 && clock.x > 0.95 && interactive > 0.5);
@@ -81,17 +85,20 @@ const prepare = op.kernel(wgsl`
     let tail = select(0.0,pitchRatio*6.0,icicles > 0.5);
     let lo = min(origin,origin+delta);
     let hi = max(origin,origin+delta);
-    if (hi.x > bounds.x-0.13 && lo.x < bounds.z+0.13 && lo.y < bounds.w+tail+0.13) {
-      var best = 0.13;
+    // Short drops should not react to a cursor well below the lamps.
+    let radius = select(clamp(depth*0.78,0.055,0.13),0.13,icicles > 0.5);
+    if (hi.x > bounds.x-radius && lo.x < bounds.z+radius && lo.y < bounds.w+tail+radius) {
+      var best = radius*radius;
       var contactT = 0.0;
       for (var i = 1; i < ${LAST}; i++) {
         let p = read(vec2i(${POINT}+i,r)).xy;
         let q = origin + delta * clamp(dot(p-origin,delta)/d2,0.0,1.0);
         let rel = q-p;
-        let dist = length(vec2f(rel.x,rel.y-clamp(rel.y,0.0,tail)));
+        let gap = vec2f(rel.x,rel.y-clamp(rel.y,0.0,tail));
+        let dist = dot(gap,gap);
         if (dist < best) { best = dist; contactT = f32(i)/f32(${LAST}); }
       }
-      let strength = 1.0-smoothstep(0.01,0.13,best);
+      let strength = 1.0-smoothstep(0.01,radius,sqrt(best));
       let vel = delta * min(1.0/h,5.5/sqrt(d2));
       hit = vec4f(vel,contactT,strength);
     }
@@ -135,14 +142,22 @@ const predict = op.kernel(wgsl`
   if (touch.w > 0.0) {
     let width = clamp(0.33/max(curve.z,0.1),0.14,0.42);
     let weight = 1.0-smoothstep(0.0,width,abs(t-touch.z));
-    // A taut span has much less room for a sideways excursion than a deep one.
+    // Limit both axes on taut spans. One upward swipe must not flip the arc,
+    // even when a slow frame sweeps across the entire contact area.
     let slack = smoothstep(0.08,0.55,curve.w/max(curve.z,0.0001));
-    let push = vec2f(touch.x*mix(0.13,0.83,slack),touch.y*0.63-0.085*abs(touch.x));
-    vel = mix(vel,push,weight*touch.w*(1.0-exp(-26.0*h)));
+    let gain = mix(vec2f(0.13,0.14),vec2f(0.83,0.63),slack);
+    let push = touch.xy*gain - vec2f(0.0,mix(0.047,0.085,slack)*abs(touch.x));
+    let contactTime = mix(min(h,1.0/60.0),h,slack);
+    vel = mix(vel,push,weight*touch.w*(1.0-exp(-26.0*contactTime)));
   }
   vel *= exp(-3.65*h);
   let stepLen = 2.0*curve.z / f32(${LINKS});
-  var travel = (vel+vec2f(0.0,8.5*h))*h;
+  // A long frame can quadruple gravity displacement and overwhelm the fixed
+  // constraint budget on taut spans. Limit it to a 60 Hz step and a small
+  // fraction of this span's sag, without slowing damping or the sleep clock.
+  let gravityStep = min(h,1.0/60.0);
+  let fall = min(8.5*gravityStep*gravityStep,0.016*curve.w);
+  var travel = vel*h + vec2f(0.0,fall);
   // Resist sharp bends in slack wire before projecting the link lengths.
   let bend = 0.5*(l.xy+u.xy)-p;
   let crease = smoothstep(0.08,0.27,length(bend)/max(stepLen,0.00001));
@@ -290,7 +305,8 @@ const bake = op.kernel(wgsl`
     let omega = select(14.5,11.5,icicles > 0.5) + 3.5*hash11(id+0.5);
     let force = clamp(impulse*select(15.0,6.0,icicles > 0.5),-0.15,0.15);
     let depth = max(0.0,pointer.y-p.y-1.95*bulbSize);
-    let tap = select(3.7,1.6*(1.0-smoothstep(0.0,2.5*pitchRatio,depth)),icicles > 0.5);
+    let directTap = mix(1.45,3.7,smoothstep(0.10,0.45,drop*0.01));
+    let tap = select(directTap,1.6*(1.0-smoothstep(0.0,2.5*pitchRatio,depth)),icicles > 0.5);
     let next = swing + inertia - swing*omega*omega*h*h - force + kick*tap;
     tilt = clamp(tilt + next*fade,-0.86,0.86);
     if (joint) {
@@ -454,13 +470,17 @@ export const FairyLightStrands = defineShader({
   `,
   inputs: {
     hash11,
-    rope: simulate.grid({
-      resolution: [COLS, ROWS],
-      precision: 'full',
-      history: 2,
-      init: wgsl`return vec4f(0.0);`,
-      step: [prepare, predict, constrain, place, bake],
-    }),
+    // Each texel is a record, not a color. Read it once instead of manually
+    // bilinearly filtering four full-precision neighbors. Grids start at zero.
+    rope: Object.assign(
+      simulate.grid({
+        resolution: [COLS, ROWS],
+        precision: 'full',
+        history: 2,
+        step: [prepare, predict, constrain, place, bake],
+      }),
+      { readBy: 'texel' as const },
+    ),
     // Four irradiance channels, one per palette entry. Project point sources
     // straight from the rope simulation; no extra full-frame color target.
     wall: pass(
@@ -543,12 +563,16 @@ export const FairyLightStrands = defineShader({
       let row = (f32(r)+0.5) / f32(${ROWS});
       let bounds = rope(vec2f((f32(${BOX}+${CHUNKS})+0.5)/f32(${COLS}),row));
       if (p.y > bounds.w + pad + tail || p.x < bounds.x-sidePad || p.x > bounds.z+sidePad) { continue; }
+      // Settled icicles hang straight. Only a swinging chain needs extra
+      // horizontal clearance and reads of the six joint angles.
+      let swinging = ice && rope(vec2f((f32(${SLEEP})+0.5)/f32(${COLS}),row)).x > 0.0;
+      let margin = select(pad,sidePad,swinging);
       let rowInfo = rope(vec2f(1.5 / f32(${COLS}),row));
       let per = rowInfo.z / f32(${CHUNKS});
       for (var k = 0; k < ${CHUNKS}; k++) {
         let box = rope(vec2f((f32(${BOX}+k)+0.5)/f32(${COLS}),row));
         let gap = max(box.xy-p,p-box.zw);
-        if (gap.x > sidePad || box.y-p.y > pad || p.y-box.w > pad + tail) { continue; }
+        if (gap.x > margin || box.y-p.y > pad || p.y-box.w > pad + tail) { continue; }
         if (max(gap.x,gap.y) <= w + px) {
           let j = ${POINT} + k * ${STEP};
           var a = rope(vec2f((f32(j)+0.5)/f32(${COLS}),row)).xy;
@@ -565,7 +589,7 @@ export const FairyLightStrands = defineShader({
         for (var s = begin; s < end; s++) {
           let lamp = rope(vec2f((f32(${BULB}+s)+0.5)/f32(${COLS}),row));
           let rel = p - lamp.xy;
-          if (abs(rel.x) > sidePad) { continue; }
+          if (abs(rel.x) > margin) { continue; }
           let id = rowInfo.w + f32(s);
           let head = 1.95*br;
           var last = 0;
@@ -578,7 +602,9 @@ export const FairyLightStrands = defineShader({
             var dir = direction(lamp.z);
             var len = head;
             if (b>0) {
-              if (b==1 || b==4) {
+              // Every link points downward; later lamps cannot reach above us.
+              if (offset.y < -halo) { break; }
+              if (swinging && (b==1 || b==4)) {
                 let addr = ${JOINT}+2*s+(b-1)/3;
                 jointData = rope(vec2f((f32(addr)+0.5)/f32(${COLS}),row));
               }
