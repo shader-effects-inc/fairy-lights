@@ -1,6 +1,6 @@
 {
   "name": "fairy-lights",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Hang interactive holiday lights on React and Vue sites with one command. Powered by Shaders and WebGPU.",
   "license": "MIT",
   "repository": {
@@ -70,7 +70,7 @@
   "dependencies": {
     "@babel/parser": "^7.28.0",
     "@vue/compiler-sfc": "^3.5.0",
-    "shaders": "5.0.1"
+    "shaders": "5.0.2"
   },
   "peerDependencies": {
     "react": "^18 || ^19",
